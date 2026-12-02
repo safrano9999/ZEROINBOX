@@ -17,7 +17,7 @@ DEST_COLORS = {
     "loeschen": "#dc2626",
     "uncertain": "#d97706",
     "newsletter": "#2563eb",
-    "bezahlt": "#16a34a",
+    "rechnungen": "#16a34a",
     "agb": "#6b7280",
     "welcome": "#7c3aed",
     "freitag": "#0891b2",
@@ -101,7 +101,7 @@ def report_dir(config: dict[str, Any]) -> Path:
     return Path(configured).expanduser() if configured else Path(str(config["_baseDir"])) / "REPORTS"
 
 
-def write_pdf_report(
+def _write_pdf_report_legacy(
     config: dict[str, Any],
     run_id: str,
     account: str,
@@ -442,6 +442,274 @@ def write_pdf_report(
         topMargin=margin,
         bottomMargin=margin,
         title="ZeroInbox Report",
+        author="ZEROINBOX",
+    )
+    doc.build(elems, canvasmaker=DeterministicCanvas)
+    return output_path
+
+
+def _short_report_text(value: object, limit: int) -> str:
+    text = " ".join(str(value or "").split())
+    if len(text) <= limit:
+        return text
+    return text[: max(1, limit - 3)].rstrip() + "..."
+
+
+def _attachment_summaries(raw_message: bytes) -> list[str]:
+    """Return deterministic, human-readable attachment metadata."""
+    if not raw_message:
+        return []
+    import email
+    import email.policy
+
+    try:
+        message = email.message_from_bytes(raw_message, policy=email.policy.default)
+    except Exception:  # noqa: BLE001 - malformed mail must not break reporting
+        return []
+    summaries: list[str] = []
+    for part in message.walk():
+        filename = str(part.get_filename() or "").strip()
+        disposition = str(part.get_content_disposition() or "").strip().lower()
+        if not filename and disposition != "attachment":
+            continue
+        payload = part.get_payload(decode=True)
+        size = len(payload) if isinstance(payload, bytes) else 0
+        label = filename or "(unnamed attachment)"
+        summaries.append(f"{label} · {part.get_content_type()} · {size} bytes")
+    return summaries
+
+
+def write_pdf_report(
+    config: dict[str, Any],
+    run_id: str,
+    account: str,
+    dry_run: bool,
+    moved: int,
+    results: list[SortResult],
+) -> Path:
+    """Write one deterministic, compact page per email.
+
+    The visible page keeps the header short and lists attachments.  The full
+    decoded headers/body and the complete RFC822 bytes remain inside the page's
+    shrink-to-fit content, so the report stays deterministic without creating
+    extra pages for long messages.
+    """
+    from reportlab.lib import colors
+    from reportlab.lib.colors import HexColor
+    from reportlab.lib.enums import TA_CENTER, TA_RIGHT
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.pdfgen import canvas
+    from reportlab.platypus import (
+        HRFlowable,
+        KeepInFrame,
+        PageBreak,
+        Paragraph,
+        Preformatted,
+        SimpleDocTemplate,
+        Spacer,
+        Table,
+        TableStyle,
+    )
+
+    output_dir = report_dir(config)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / f"zeroinbox-{run_id}.pdf"
+
+    dark = HexColor("#1a2b4a")
+    light = HexColor("#f1f5f9")
+    mid = HexColor("#64748b")
+    width, height = A4
+    margin = 14 * mm
+    usable = width - 2 * margin
+    ordered_results = sorted(
+        results,
+        key=lambda item: (
+            item.source_account,
+            item.source_mailbox,
+            item.uid,
+            item.message_sha256,
+        ),
+    )
+    fingerprint = _report_fingerprint(config, account, dry_run, moved, ordered_results)
+    if str(config.get("classifier") or "openai_v1") == "decision":
+        model = os.environ.get("ZEROINBOX_DECISION_MODEL") or str(config.get("decisionModel") or "")
+    else:
+        model = os.environ.get("ZEROINBOX_OPENAI_V1_DEFAULT_LLM") or str(config.get("defaultModel") or "")
+    total = len(ordered_results)
+
+    def style(name: str, **kwargs: Any) -> ParagraphStyle:
+        return ParagraphStyle(name, **kwargs)
+
+    header_style = style(
+        "compact_header",
+        fontName="Helvetica",
+        fontSize=8.2,
+        leading=10,
+        textColor=dark,
+    )
+    meta_style = style(
+        "compact_meta",
+        fontName="Helvetica",
+        fontSize=7.2,
+        leading=9,
+        textColor=mid,
+    )
+    right_meta_style = style(
+        "compact_right_meta",
+        parent=meta_style,
+        alignment=TA_RIGHT,
+    )
+    section_style = style(
+        "compact_section",
+        fontName="Helvetica-Bold",
+        fontSize=8.5,
+        leading=10,
+        textColor=dark,
+    )
+    body_style = style(
+        "compact_body",
+        fontName="Helvetica",
+        fontSize=7.6,
+        leading=9.2,
+        textColor=HexColor("#334155"),
+    )
+    mono_style = style(
+        "compact_mono",
+        fontName="Courier",
+        fontSize=6.3,
+        leading=7.4,
+        textColor=HexColor("#475569"),
+    )
+    tiny_mono_style = style(
+        "compact_tiny_mono",
+        fontName="Courier",
+        fontSize=5.2,
+        leading=6,
+        textColor=HexColor("#64748b"),
+    )
+    badge_style = style(
+        "compact_badge",
+        fontName="Helvetica-Bold",
+        fontSize=8.4,
+        leading=10,
+        textColor=colors.white,
+        alignment=TA_CENTER,
+    )
+
+    elems: list[Any] = []
+    if not ordered_results:
+        elems.append(Paragraph("No emails matched the request.", section_style))
+    for index, result in enumerate(ordered_results):
+        destination_color = HexColor(DEST_COLORS.get(result.destination, DEFAULT_DEST_COLOR))
+        source = " / ".join(item for item in (result.source_account, result.source_mailbox) if item) or account
+        received = _received_label(result.received_at or result.date)
+        compact_left = (
+            f"<b>From</b> {_he(_short_report_text(result.sender, 96))}<br/>"
+            f"<b>Subject</b> {_he(_short_report_text(result.subject or '(no subject)', 120))}"
+        )
+        compact_meta = (
+            f"<b>Received</b> {_he(received)} &nbsp;·&nbsp; "
+            f"<b>Mailbox</b> {_he(_short_report_text(source, 72))} &nbsp;·&nbsp; "
+            f"<b>Model</b> {_he(_short_report_text(model, 24))}"
+        )
+        compact_header = Table(
+            [
+                [
+                    Paragraph(compact_left, header_style),
+                    Paragraph(result.destination.upper(), badge_style),
+                ],
+                [
+                    Paragraph(compact_meta, meta_style),
+                    Paragraph(f"{index + 1}/{total} &nbsp;·&nbsp; ID {fingerprint[:8]}", right_meta_style),
+                ],
+            ],
+            colWidths=[usable * 0.78, usable * 0.22],
+        )
+        compact_header.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), light),
+                    ("BACKGROUND", (1, 0), (1, 0), destination_color),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("LEFTPADDING", (0, 0), (0, -1), 8),
+                    ("RIGHTPADDING", (1, 0), (1, -1), 8),
+                    ("TOPPADDING", (0, 0), (-1, -1), 5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                    ("LINEBELOW", (0, 1), (-1, 1), 0.4, HexColor("#cbd5e1")),
+                ]
+            )
+        )
+        elems.append(compact_header)
+        elems.append(Spacer(1, 3 * mm))
+
+        content: list[Any] = []
+        if result.summary:
+            content.append(Paragraph("Summary", section_style))
+            content.append(Paragraph(_he(result.summary), body_style))
+            content.append(Spacer(1, 1.5 * mm))
+        if result.reason:
+            content.append(Paragraph("Reason", section_style))
+            content.append(Paragraph(_he(result.reason), body_style))
+            content.append(Spacer(1, 1.5 * mm))
+
+        attachments = _attachment_summaries(result.raw_message)
+        content.append(Paragraph("Attachments", section_style))
+        if attachments:
+            for attachment in attachments:
+                content.append(Paragraph(f"- {_he(attachment)}", body_style))
+        else:
+            content.append(Paragraph("None", body_style))
+        content.append(Spacer(1, 1.5 * mm))
+        content.append(HRFlowable(width=usable, color=HexColor("#e2e8f0"), thickness=0.7))
+        content.append(Spacer(1, 1.5 * mm))
+        content.append(Paragraph("Full email", section_style))
+        if result.headers:
+            header_text = "\n".join(
+                f"{_pdf_text(name)}: {_pdf_text(value)}" for name, value in result.headers
+            )
+            content.append(Preformatted(header_text, mono_style, maxLineLength=100))
+        body_text = _pdf_text(result.body)
+        if body_text:
+            content.append(Paragraph("Body", meta_style))
+            content.append(Preformatted(body_text, mono_style, maxLineLength=100))
+        if result.raw_message:
+            raw_text = base64.b64encode(result.raw_message).decode("ascii")
+            content.append(Paragraph("Original RFC822 (base64, complete)", meta_style))
+            content.append(Preformatted(raw_text, tiny_mono_style, maxLineLength=100))
+        if not result.headers and not body_text and not result.raw_message:
+            content.append(Paragraph("(empty message)", body_style))
+
+        # Keep the entire message on this email's page.  ReportLab scales the
+        # content as needed, preserving all bytes without creating a second page.
+        max_content_height = height - 2 * margin - 31 * mm
+        elems.append(
+            KeepInFrame(
+                usable,
+                max_content_height,
+                content,
+                mode="shrink",
+                hAlign="LEFT",
+                vAlign="TOP",
+            )
+        )
+        if index < total - 1:
+            elems.append(PageBreak())
+
+    class DeterministicCanvas(canvas.Canvas):
+        def __init__(self, filename: str, **kwargs: Any):
+            kwargs.pop("invariant", None)
+            super().__init__(filename, invariant=1, **kwargs)
+
+    doc = SimpleDocTemplate(
+        str(output_path),
+        pagesize=A4,
+        leftMargin=margin,
+        rightMargin=margin,
+        topMargin=margin,
+        bottomMargin=margin,
+        title="ZeroInbox Email Report",
         author="ZEROINBOX",
     )
     doc.build(elems, canvasmaker=DeterministicCanvas)

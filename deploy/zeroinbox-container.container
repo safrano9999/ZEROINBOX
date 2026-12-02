@@ -11,7 +11,9 @@ ContainerName=zeroinbox
 Network=core
 EnvironmentFile=%h/.config/zeroinbox/zeroinbox.env
 Environment=ZEROINBOX_REPORTS_DIR=/var/lib/zeroinbox/reports
+Environment=ZEROINBOX_DETERMINISTIC_SORT_PATH=/etc/zeroinbox/deterministicsort.json
 Volume=%h/.local/share/zeroinbox/reports:/var/lib/zeroinbox/reports:Z
+Volume=%h/safrano9999/ZEROINBOX/deterministicsort.json:/etc/zeroinbox/deterministicsort.json:ro,Z
 
 [Service]
 Restart=on-failure

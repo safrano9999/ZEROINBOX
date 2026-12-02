@@ -10,3 +10,4 @@ maildir
 state
 *.zip
 *.sha256
+deterministicsort.json

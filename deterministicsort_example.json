@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "sender_rules": [
+    {
+      "match": "sender_ends_with",
+      "value": "foo@bar.com",
+      "destination": "newsletter",
+      "confidence": 1.0,
+      "reason": "Example deterministic sender rule."
+    }
+  ]
+}

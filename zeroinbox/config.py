@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import configparser
+import json
 import os
 import re
 from pathlib import Path
@@ -10,6 +11,7 @@ from urllib.parse import urlparse
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 PROVIDER_PATH = ROOT_DIR / "provider.conf"
+DETERMINISTIC_SORT_PATH = ROOT_DIR / "deterministicsort.json"
 
 DEFAULT_DESTINATIONS = [
     {
@@ -28,9 +30,9 @@ DEFAULT_DESTINATIONS = [
         "description": "Automated provider, account, login, quota, status, API, billing or infrastructure notifications.",
     },
     {
-        "key": "bezahlt",
-        "mailbox": "{archivePrefix}/bezahlt",
-        "description": "Invoices, receipts, payment confirmations, orders, delivery confirmations.",
+        "key": "rechnungen",
+        "mailbox": "{archivePrefix}/Rechnungen",
+        "description": "Invoices and bills that have not been confirmed paid.",
     },
     {
         "key": "agb",
@@ -59,7 +61,8 @@ DEFAULT_RULES = [
     "Human personal messages go to kommunikation unless they are clearly automated.",
     "Marketing, newsletters, product updates and mailing-list digests go to newsletter.",
     "Security, login, provider, quota, API and system alerts go to systemmeldungen.",
-    "Receipts, invoices, payment and order confirmations go to bezahlt.",
+    "Invoices and bills go to rechnungen.",
+    "An invoice is not proof of payment; never classify a plain invoice as paid.",
     "Terms, privacy and contract-change notices go to agb.",
     "Welcome and onboarding sequences go to welcome.",
     "Obvious junk and disposable noise can go to loeschen.",
@@ -132,6 +135,24 @@ def load_static_accounts() -> dict[str, Any]:
         "destinations": DEFAULT_DESTINATIONS,
         "rules": DEFAULT_RULES,
     }
+
+
+def load_deterministic_rules(path: Path | None = None) -> list[dict[str, Any]]:
+    """Load local deterministic routing rules, if the override file exists."""
+    configured = os.environ.get("ZEROINBOX_DETERMINISTIC_SORT_PATH", "").strip()
+    rule_path = Path(configured).expanduser() if configured else (path or DETERMINISTIC_SORT_PATH)
+    if not rule_path.is_file():
+        return []
+    try:
+        payload = json.loads(rule_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Cannot load deterministic sort rules from {rule_path}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("Deterministic sort configuration must be a JSON object.")
+    rules = payload.get("sender_rules", [])
+    if not isinstance(rules, list):
+        raise ValueError("deterministicsort.json field 'sender_rules' must be a list.")
+    return [rule for rule in rules if isinstance(rule, dict)]
 
 
 def format_destinations(static: dict[str, Any], archive_prefix: str) -> list[dict[str, str]]:
@@ -284,6 +305,7 @@ def build_accounts(static: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def load_config(report_dir: Path | None = None) -> dict[str, Any]:
     static = load_static_accounts()
     accounts = build_accounts(static)
+    deterministic_rules = load_deterministic_rules()
     default_account = next(iter(accounts), "")
     configured_report_dir = report_dir
     if configured_report_dir is None:
@@ -300,6 +322,12 @@ def load_config(report_dir: Path | None = None) -> dict[str, Any]:
         "decisionModel": env("ZEROINBOX_DECISION_MODEL", "jev"),
         "accounts": accounts,
         "rules": static.get("rules") if isinstance(static.get("rules"), list) else [],
+        "deterministicRules": deterministic_rules,
+        "_deterministicSortPath": str(
+            Path(os.environ.get("ZEROINBOX_DETERMINISTIC_SORT_PATH", "")).expanduser()
+            if os.environ.get("ZEROINBOX_DETERMINISTIC_SORT_PATH", "").strip()
+            else DETERMINISTIC_SORT_PATH
+        ),
         "_baseDir": str(ROOT_DIR),
         "_reportDir": str(configured_report_dir) if configured_report_dir else "",
     }

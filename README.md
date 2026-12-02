@@ -258,7 +258,7 @@ For a local mechanics test that sends no message content to an LLM:
 ### Destination folders
 
 The built-in destinations include communication, newsletters, system messages,
-payments, terms, welcome mail, disposable mail, and uncertain mail. Their
+invoices, terms, welcome mail, disposable mail, and uncertain mail. Their
 actual mailbox paths are derived from each provider's archive prefix.
 
 Create the configured folders before the first committed sort:

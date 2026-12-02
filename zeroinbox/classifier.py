@@ -5,6 +5,7 @@ from typing import Any
 
 from .config import resolve_model
 from .decision import classify_decision as classify_decision_endpoint, decision_first_provider
+from .deterministic import classify_deterministic
 from .models import Decision, Destination, MailSummary
 from openai_v1 import (
     openai_v1_client,
@@ -192,7 +193,7 @@ def classify_openai_v1(config: dict[str, Any], account: dict[str, Any], mail: Ma
 def classify_rules(account: dict[str, Any], mail: MailSummary) -> Decision:
     text = f"{mail.sender}\n{mail.subject}\n{mail.body}".lower()
     checks = [
-        ("bezahlt", ["invoice", "rechnung", "receipt", "payment", "paid", "order", "bestellung"]),
+        ("rechnungen", ["invoice", "invoices", "rechnung", "rechnungen", "bill", "e-invoice"]),
         ("agb", ["terms", "privacy", "datenschutz", "bedingungen", "policy", "vertrag"]),
         ("systemmeldungen", ["security", "login", "alert", "quota", "api", "status", "password", "2fa"]),
         ("welcome", ["welcome", "willkommen", "getting started", "confirm your email"]),
@@ -208,6 +209,9 @@ def classify_rules(account: dict[str, Any], mail: MailSummary) -> Decision:
 
 
 def classify(config: dict[str, Any], account: dict[str, Any], mail: MailSummary, classifier: str | None = None) -> Decision:
+    deterministic = classify_deterministic(config, account, mail)
+    if deterministic is not None:
+        return deterministic
     mode = (classifier or str(config.get("classifier") or "openai_v1")).strip().lower()
     if mode == "rules":
         return classify_rules(account, mail)
