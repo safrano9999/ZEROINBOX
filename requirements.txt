@@ -1,3 +1,5 @@
 openai>=1.0.0
 python-dotenv>=1.0.0
-reportlab>=4.2.0
+# Keep the PDF renderer pinned so identical input remains byte-identical across
+# rebuilds. The other packages retain their existing compatibility ranges.
+reportlab==4.5.1

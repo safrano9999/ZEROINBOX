@@ -1,7 +1,7 @@
 {
   "id": "zeroinbox",
   "name": "ZEROINBOX",
-  "description": "Standalone IMAP and OpenAI-v1 mail sorter with /zeroinbox and /mails commands.",
+  "description": "Standalone IMAP and OpenAI-v1/Decision mail sorter with /zeroinbox and /mails commands.",
   "skills": [
     "skills"
   ],
@@ -25,6 +25,20 @@
         "type": "boolean",
         "default": true,
         "description": "Create a plugin .venv and install requirements on first use."
+      },
+      "serviceUrl": {
+        "type": "string",
+        "description": "Optional ZEROINBOX HTTP service URL. When set, commands use the shared queued service."
+      },
+      "serviceKey": {
+        "type": "string",
+        "description": "Bearer key for the ZEROINBOX HTTP service."
+      },
+      "serviceTimeoutSeconds": {
+        "type": "integer",
+        "default": 900,
+        "minimum": 1,
+        "description": "Maximum time to wait for an asynchronous service run."
       },
       "defaultArgs": {
         "type": "string",

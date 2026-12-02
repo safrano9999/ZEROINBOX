@@ -18,6 +18,10 @@ class MailSummary:
     date: str
     body: str
     received_at: str = ""
+    # Keep the complete message available for deterministic reports.  The
+    # classifier still receives only a bounded body snippet (see classifier.py).
+    headers: tuple[tuple[str, str], ...] = ()
+    raw_message: bytes = b""
 
 
 @dataclass(frozen=True)
@@ -44,3 +48,7 @@ class SortResult:
     source_mailbox: str = ""
     source_address: str = ""
     received_at: str = ""
+    headers: tuple[tuple[str, str], ...] = ()
+    body: str = ""
+    raw_message: bytes = b""
+    message_sha256: str = ""

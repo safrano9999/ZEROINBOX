@@ -23,7 +23,7 @@ def decode_body(msg: email.message.EmailMessage) -> str:
     parts: list[str] = []
     if msg.is_multipart():
         for part in msg.walk():
-            if part.get_content_type() == "text/plain":
+            if part.get_content_type() == "text/plain" and part.get_content_disposition() != "attachment":
                 try:
                     parts.append(str(part.get_content()))
                 except Exception:
@@ -35,14 +35,20 @@ def decode_body(msg: email.message.EmailMessage) -> str:
             pass
     if not parts:
         try:
-            return str(msg.get_body(preferencelist=("plain", "html")).get_content())[:4000]
+            body = msg.get_body(preferencelist=("plain", "html"))
+            return str(body.get_content()) if body is not None else ""
         except Exception:
             return ""
-    return "\n\n".join(parts)[:4000]
+    # Do not truncate here.  Prompt construction applies its own bounded
+    # snippet, while reports retain the complete decoded body.
+    return "\n\n".join(parts)
 
 
 def parse_message(uid: str, raw: bytes, received_at: str = "") -> MailSummary:
     msg = email.message_from_bytes(raw, policy=email.policy.default)
+    headers: list[tuple[str, str]] = []
+    for name, value in msg.items():
+        headers.append((str(name), str(value)))
     return MailSummary(
         uid=uid,
         subject=str(msg.get("Subject", "")),
@@ -50,6 +56,8 @@ def parse_message(uid: str, raw: bytes, received_at: str = "") -> MailSummary:
         date=str(msg.get("Date", "")),
         body=decode_body(msg),
         received_at=received_at,
+        headers=tuple(headers),
+        raw_message=bytes(raw),
     )
 
 

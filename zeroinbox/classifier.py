@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from .config import resolve_model
+from .decision import classify_decision as classify_decision_endpoint, decision_first_provider
 from .models import Decision, Destination, MailSummary
 from openai_v1 import (
     openai_v1_client,
@@ -132,8 +133,19 @@ def openai_v1_configured() -> bool:
 
 def ensure_classifier_ready(config: dict[str, Any], classifier: str | None = None) -> None:
     mode = (classifier or str(config.get("classifier") or "openai_v1")).strip().lower()
-    if mode == "rules" or openai_v1_configured():
+    if mode == "rules":
         return
+    if mode == "decision":
+        if decision_first_provider() is not None:
+            return
+        raise RuntimeError(
+            "Decision endpoint is missing. Set ZEROINBOX_DECISION_URL and "
+            "ZEROINBOX_DECISION_KEY, or use --classifier openai_v1."
+        )
+    if mode == "openai_v1" and openai_v1_configured():
+        return
+    if mode not in {"openai_v1", "decision", "rules"}:
+        raise RuntimeError(f"Unknown classifier mode: {mode}")
     raise RuntimeError(
         "OpenAI v1 endpoint is missing. Set OPENAI_V1_URL, OPENAI_V1_PORT, OPENAI_V1_KEY, "
         "or run with --classifier rules for a non-LLM mechanics test."
@@ -199,4 +211,8 @@ def classify(config: dict[str, Any], account: dict[str, Any], mail: MailSummary,
     mode = (classifier or str(config.get("classifier") or "openai_v1")).strip().lower()
     if mode == "rules":
         return classify_rules(account, mail)
-    return classify_openai_v1(config, account, mail)
+    if mode == "decision":
+        return classify_decision_endpoint(config, account, mail)
+    if mode == "openai_v1":
+        return classify_openai_v1(config, account, mail)
+    raise ValueError(f"Unknown classifier mode: {mode}")

@@ -1,0 +1,21 @@
+# Quadlet unit for the published GHCR image. setup.sh installs this file as a
+# symlink; it does not pull or build an image locally.
+[Unit]
+Description=ZEROINBOX container service
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=ghcr.io/safrano9999/zeroinbox:latest
+ContainerName=zeroinbox
+Network=core
+EnvironmentFile=%h/.config/zeroinbox/zeroinbox.env
+Environment=ZEROINBOX_REPORTS_DIR=/var/lib/zeroinbox/reports
+Volume=%h/.local/share/zeroinbox/reports:/var/lib/zeroinbox/reports:Z
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=0
+
+[Install]
+WantedBy=default.target

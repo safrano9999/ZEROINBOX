@@ -4,6 +4,7 @@ import { access } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+import { runZeroinboxService } from "./service_client.js";
 
 const pluginRoot = path.resolve(fileURLToPath(new URL(".", import.meta.url)));
 const requirementsPath = path.join(pluginRoot, "requirements.txt");
@@ -30,6 +31,20 @@ const configSchema = {
       type: "boolean",
       default: true,
       description: "Create a plugin .venv and install requirements on first use.",
+    },
+    serviceUrl: {
+      type: "string",
+      description: "Optional ZEROINBOX HTTP service URL. When set, commands use the shared queued service.",
+    },
+    serviceKey: {
+      type: "string",
+      description: "Bearer key for the ZEROINBOX HTTP service.",
+    },
+    serviceTimeoutSeconds: {
+      type: "integer",
+      default: 900,
+      minimum: 1,
+      description: "Maximum time to wait for an asynchronous service run.",
     },
     defaultArgs: {
       type: "string",
@@ -224,6 +239,19 @@ async function runZeroinbox(ctx, params, signal) {
   const cfg = readPluginConfig(ctx);
   const raw = readString(params.raw) ?? readString(cfg.defaultArgs) ?? "sort --commit";
   const reportDir = readString(params.reportDir);
+  const serviceUrl = readString(cfg.serviceUrl) ?? readString(process.env.ZEROINBOX_SERVICE_URL);
+  if (serviceUrl) {
+    const serviceKey = readString(cfg.serviceKey) ?? readString(process.env.ZEROINBOX_SERVICE_KEY);
+    const timeoutValue = Number(cfg.serviceTimeoutSeconds ?? process.env.ZEROINBOX_SERVICE_TIMEOUT_SECONDS ?? 900);
+    return runZeroinboxService({
+      serviceUrl,
+      serviceKey,
+      raw,
+      reportDir: reportDir ?? commandReportDir,
+      signal,
+      timeoutMs: Number.isFinite(timeoutValue) && timeoutValue > 0 ? timeoutValue * 1000 : 900_000,
+    });
+  }
   const python = await resolvePython(ctx, signal);
   const result = await runProcess(
     python,
@@ -367,7 +395,7 @@ function registerWebhook(api) {
 export default definePluginEntry({
   id: "zeroinbox",
   name: "ZEROINBOX",
-  description: "Standalone IMAP and OpenAI-v1 mail sorter with a /zeroinbox command.",
+  description: "Standalone IMAP and OpenAI-v1/Decision mail sorter with a /zeroinbox command.",
   configSchema,
   register(api) {
     api.registerTool((ctx) => createTool(ctx), { names: ["zeroinbox_run"] });

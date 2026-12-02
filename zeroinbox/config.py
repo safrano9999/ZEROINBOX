@@ -285,15 +285,23 @@ def load_config(report_dir: Path | None = None) -> dict[str, Any]:
     static = load_static_accounts()
     accounts = build_accounts(static)
     default_account = next(iter(accounts), "")
+    configured_report_dir = report_dir
+    if configured_report_dir is None:
+        raw_report_dir = env("ZEROINBOX_REPORTS_DIR", "").strip()
+        if raw_report_dir:
+            configured_report_dir = Path(raw_report_dir).expanduser()
 
     return {
         "defaultAccount": default_account,
         "defaultModel": env("ZEROINBOX_OPENAI_V1_DEFAULT_LLM", "gemini-flash-lite-latest"),
-        "classifier": "openai_v1",
+        # Keep OpenAI-v1 as the compatibility default for existing installs.
+        # Container deployments can select Decision explicitly in their env.
+        "classifier": env("ZEROINBOX_CLASSIFIER", "openai_v1").strip().lower(),
+        "decisionModel": env("ZEROINBOX_DECISION_MODEL", "jev"),
         "accounts": accounts,
         "rules": static.get("rules") if isinstance(static.get("rules"), list) else [],
         "_baseDir": str(ROOT_DIR),
-        "_reportDir": str(report_dir) if report_dir else "",
+        "_reportDir": str(configured_report_dir) if configured_report_dir else "",
     }
 
 

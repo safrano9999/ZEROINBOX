@@ -1,0 +1,12 @@
+.git
+.github
+.venv
+__pycache__
+*.pyc
+.env
+REPORTS
+logs
+maildir
+state
+*.zip
+*.sha256

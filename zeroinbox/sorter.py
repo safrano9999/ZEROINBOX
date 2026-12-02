@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,27 @@ from .config import account_config, log_dir, mailbox_accounts, resolve_secret
 from .imap_backend import ImapAccount, MissingImapMessage
 from .models import MailSummary, SortResult
 from .report import write_pdf_report
+
+
+def public_sort_result(result: SortResult) -> dict[str, Any]:
+    """Return JSON-safe result metadata without copying the complete message."""
+    return {
+        "uid": result.uid,
+        "subject": result.subject,
+        "sender": result.sender,
+        "date": result.date,
+        "destination": result.destination,
+        "mailbox": result.mailbox,
+        "confidence": result.confidence,
+        "summary": result.summary,
+        "reason": result.reason,
+        "action": result.action,
+        "sourceAccount": result.source_account,
+        "sourceMailbox": result.source_mailbox,
+        "sourceAddress": result.source_address,
+        "receivedAt": result.received_at,
+        "messageSha256": result.message_sha256,
+    }
 
 
 def write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
@@ -108,12 +130,13 @@ def sort_one_mailbox(
                 source_mailbox=str(account.get("inbox") or "INBOX"),
                 source_address=resolve_secret(account, "username"),
                 received_at=mail.received_at,
+                headers=mail.headers,
+                body=mail.body,
+                raw_message=mail.raw_message,
+                message_sha256=hashlib.sha256(mail.raw_message).hexdigest() if mail.raw_message else "",
             )
             results.append(result)
-            record = dict(result.__dict__)
-            record["sourceAccount"] = record.pop("source_account")
-            record["sourceMailbox"] = record.pop("source_mailbox")
-            records.append(record)
+            records.append(public_sort_result(result))
     return {
         "account": account["name"],
         "mailbox": str(account.get("inbox") or "INBOX"),
@@ -123,7 +146,7 @@ def sort_one_mailbox(
         "seen": len(results),
         "moved": moved,
         "records": records,
-        "results": [item.__dict__ for item in results],
+        "results": [public_sort_result(item) for item in results],
         "_sortResults": results,
     }
 
@@ -134,11 +157,12 @@ def sort_mail(
     dry_run: bool,
     classifier: str | None,
     limit: int = 0,
+    run_id: str | None = None,
 ) -> dict[str, Any]:
     accounts = mailbox_accounts(config, account_name)
     if not accounts:
         raise ValueError("No ZEROINBOX accounts configured.")
-    run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
+    run_id = run_id or datetime.now().strftime("%Y%m%d-%H%M%S")
     mailbox_payloads: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
     sort_results: list[SortResult] = []

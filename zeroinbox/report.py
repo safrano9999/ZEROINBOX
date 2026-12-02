@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
 import os
 import re
-from datetime import datetime
 from email.utils import parsedate_to_datetime
 from html import escape
 from pathlib import Path
@@ -28,6 +30,60 @@ DEFAULT_DEST_COLOR = "#1a2b4a"
 def _he(value: object) -> str:
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(value or ""))
     return escape(text)
+
+
+def _pdf_text(value: object) -> str:
+    """Keep the readable PDF layer portable; the RFC822 appendix is lossless."""
+    # ReportLab's built-in Courier/Helvetica fonts use WinAnsi. Preserve the
+    # common Latin-1 characters used by German and European mail while making
+    # unsupported glyphs explicit; the base64 appendix retains every byte.
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(value or ""))
+    return text.encode("latin-1", errors="backslashreplace").decode("latin-1")
+
+
+def _report_fingerprint(
+    config: dict[str, Any],
+    account: str,
+    dry_run: bool,
+    moved: int,
+    results: list[SortResult],
+) -> str:
+    classifier = str(config.get("classifier") or "openai_v1")
+    if classifier == "decision":
+        model = os.environ.get("ZEROINBOX_DECISION_MODEL") or config.get("decisionModel") or ""
+    else:
+        model = os.environ.get("ZEROINBOX_OPENAI_V1_DEFAULT_LLM") or config.get("defaultModel") or ""
+    values = []
+    for result in results:
+        values.append(
+            {
+                "uid": result.uid,
+                "sourceAccount": result.source_account,
+                "sourceMailbox": result.source_mailbox,
+                "destination": result.destination,
+                "mailbox": result.mailbox,
+                "confidence": result.confidence,
+                "summary": result.summary,
+                "reason": result.reason,
+                "subject": result.subject,
+                "sender": result.sender,
+                "date": result.date,
+                "receivedAt": result.received_at,
+                "headers": list(result.headers),
+                "body": result.body,
+                "rawSha256": hashlib.sha256(result.raw_message).hexdigest() if result.raw_message else "",
+            }
+        )
+    payload = {
+        "account": account,
+        "dryRun": bool(dry_run),
+        "moved": int(moved),
+        "classifier": classifier,
+        "model": str(model),
+        "results": values,
+    }
+    encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _received_label(value: str) -> str:
@@ -59,7 +115,17 @@ def write_pdf_report(
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
-    from reportlab.platypus import HRFlowable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.pdfgen import canvas
+    from reportlab.platypus import (
+        HRFlowable,
+        PageBreak,
+        Paragraph,
+        Preformatted,
+        SimpleDocTemplate,
+        Spacer,
+        Table,
+        TableStyle,
+    )
 
     output_dir = report_dir(config)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -103,16 +169,25 @@ def write_pdf_report(
         leading=9,
     )
 
-    try:
-        timestamp = datetime.strptime(run_id, "%Y%m%d-%H%M%S").strftime("%Y-%m-%d_%H-%M-%S")
-    except ValueError:
-        timestamp = run_id
-    model = os.environ.get("ZEROINBOX_OPENAI_V1_DEFAULT_LLM") or str(config.get("defaultModel") or "")
-    total = len(results)
+    ordered_results = sorted(
+        results,
+        key=lambda item: (
+            item.source_account,
+            item.source_mailbox,
+            item.uid,
+            item.message_sha256,
+        ),
+    )
+    fingerprint = _report_fingerprint(config, account, dry_run, moved, ordered_results)
+    if str(config.get("classifier") or "openai_v1") == "decision":
+        model = os.environ.get("ZEROINBOX_DECISION_MODEL") or str(config.get("decisionModel") or "")
+    else:
+        model = os.environ.get("ZEROINBOX_OPENAI_V1_DEFAULT_LLM") or str(config.get("defaultModel") or "")
+    total = len(ordered_results)
     elems: list[Any] = []
 
     header = Table(
-        [[Paragraph("ZEROINBOX", title_style), Paragraph(f"AI Mail Report<br/><font size='10'>{timestamp}</font>", subtitle_style)]],
+        [[Paragraph("ZEROINBOX", title_style), Paragraph(f"Deterministic Mail Report<br/><font size='10'>{fingerprint[:16]}</font>", subtitle_style)]],
         colWidths=[usable * 0.55, usable * 0.45],
     )
     header.setStyle(
@@ -157,7 +232,7 @@ def write_pdf_report(
     elems.append(Spacer(1, 6 * mm))
 
     destination_counts: dict[str, int] = {}
-    for result in results:
+    for result in ordered_results:
         destination_counts[result.destination] = destination_counts.get(result.destination, 0) + 1
 
     if destination_counts:
@@ -214,7 +289,7 @@ def write_pdf_report(
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("ALIGN", (0, 0), (0, -1), "CENTER"),
     ]
-    for index, result in enumerate(results):
+    for index, result in enumerate(ordered_results):
         row_background = white if index % 2 == 0 else light
         destination_color = DEST_COLORS.get(result.destination, DEFAULT_DEST_COLOR)
         destination_style = style(
@@ -268,7 +343,7 @@ def write_pdf_report(
     email_table.setStyle(TableStyle(list_style))
     elems.append(email_table)
 
-    for index, result in enumerate(results):
+    for index, result in enumerate(ordered_results):
         elems.append(PageBreak())
         destination_color = HexColor(DEST_COLORS.get(result.destination, DEFAULT_DEST_COLOR))
         source = " / ".join(item for item in (result.source_account, result.source_mailbox) if item) or account
@@ -335,6 +410,30 @@ def write_pdf_report(
             elems.append(Paragraph(_he(result.reason), body_style))
             elems.append(Spacer(1, 5 * mm))
 
+        elems.append(Paragraph("Full email", h3_style))
+        elems.append(Spacer(1, 2 * mm))
+        if result.headers:
+            header_text = "\n".join(f"{_pdf_text(name)}: {_pdf_text(value)}" for name, value in result.headers)
+            elems.append(Preformatted(header_text, mono_style, maxLineLength=100))
+            elems.append(Spacer(1, 3 * mm))
+        body_text = _pdf_text(result.body)
+        if body_text:
+            elems.append(Paragraph("Body", label_style))
+            elems.append(Preformatted(body_text, mono_style, maxLineLength=100))
+            elems.append(Spacer(1, 3 * mm))
+        if result.raw_message:
+            # Base64 is intentionally included in addition to the readable
+            # representation so every original RFC822 byte is present in the
+            # deterministic PDF, including attachments and non-text parts.
+            raw_text = base64.b64encode(result.raw_message).decode("ascii")
+            elems.append(Paragraph("Original RFC822 (base64, complete)", label_style))
+            elems.append(Preformatted(raw_text, mono_style, maxLineLength=100))
+
+    class DeterministicCanvas(canvas.Canvas):
+        def __init__(self, filename: str, **kwargs: Any):
+            kwargs.pop("invariant", None)
+            super().__init__(filename, invariant=1, **kwargs)
+
     doc = SimpleDocTemplate(
         str(output_path),
         pagesize=A4,
@@ -345,5 +444,5 @@ def write_pdf_report(
         title="ZeroInbox Report",
         author="ZEROINBOX",
     )
-    doc.build(elems)
+    doc.build(elems, canvasmaker=DeterministicCanvas)
     return output_path

@@ -1,0 +1,18 @@
+[Unit]
+Description=ZEROINBOX asynchronous mail service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@ZEROINBOX_ROOT@
+EnvironmentFile=-%h/.config/zeroinbox/zeroinbox.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=@ZEROINBOX_ROOT@/.venv/bin/python -m zeroinbox.service
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=30
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
