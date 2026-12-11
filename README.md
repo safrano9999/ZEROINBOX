@@ -50,8 +50,7 @@ sha256sum -c zeroinbox-latest.zip.sha256
 - Dry-run and committed move modes
 - JSON output for automation and human-readable CLI output
 - OpenClaw command, tool, authenticated webhook, and optional outbound delivery
-- Deterministic PDF rendering with complete RFC822 content (including a
-  lossless base64 appendix) for every sorted message
+- Deterministic PDF reports with an overview and one A4 page per email. Each page shows sending metadata, a 9-point plain-text rendering of the message, its footer, and attachment names.
 - Asynchronous HTTP API with one FIFO worker for n8n and other callers
 
 ## Deployment modes
